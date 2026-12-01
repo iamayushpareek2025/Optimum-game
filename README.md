@@ -13,6 +13,4 @@ Race the Optimum mascot through 10 stages, collect coins, grab powers, and beat 
 
 ## Play online
 
-Play the live PC version here: https://muse.ai/s/dlicom-world-xexb6xfxixfjoxnxwa/N2-YQzpXjP1meztLLLr1XKbj42Vljfmbc6XZA43Y8bA
-
 Or open `index.html` in a browser. The game is a single self-contained file, sounds and music included.
