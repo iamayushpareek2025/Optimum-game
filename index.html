@@ -727,6 +727,7 @@ function audio(){
   if(AC&&!sfxGain){try{sfxGain=AC.createGain();sfxGain.gain.value=.9;sfxGain.connect(AC.destination);}catch(e){}}
   if(AC&&AC.state!=='running'){var rp=null;try{rp=AC.resume();}catch(e){}if(rp&&rp.catch)rp.catch(function(){});}
   loadSfx();
+  if(trackState==='missing'&&settings.music){trackState='unknown';trackEl=null;trackRetried=false;} /* a failed track load is retried on the next tap, never written off for the whole session */
   tryLoadTrack();
   return AC;
 }
@@ -785,7 +786,39 @@ var MODE_VOL={game:.26,menu:.13,quiet:.05,off:0}; /* the Suno track sits in the 
    So any data: source is re-tagged audio/mpeg before the player sees
    it, and if a browser still rejects it, the same bytes are retried
    once through a Blob URL. Hosted, the plain file path is used. */
-var trackRetried=false;
+/* The player keeps a SECOND copy of the Suno track on hand: a
+   compact encode at assets/track-fallback.mp3. The full-quality
+   hosted file at MUSIC_FILE stays the primary source because it
+   streams, but if that file is missing or fails on whatever host
+   serves the page (a mirror that dropped the big file, a stalled
+   load), the player fetches the fallback copy and plays it as a Blob
+   URL instead, so one bad file can not silence the music. A load
+   that stalls with no data for 9 seconds falls back too, and a total
+   failure is retried on the next tap instead of silencing the music
+   for the whole session. */
+var TRACK_FALLBACK='assets/track-fallback.mp3';
+var trackEmbUrl=null,trackRetried=false;
+function useTrackSource(u){
+  if(!trackEl)return;
+  trackState='loading';
+  trackEl.src=u;try{trackEl.load();}catch(e){}
+  applyMode();
+}
+function trackFallback(){
+  if(trackRetried||!trackEl)return;
+  trackRetried=true;
+  var bu=trackBlobUrl();
+  if(bu){useTrackSource(bu);return;}
+  if(!window.fetch){trackState='missing';usingTrack=false;return;}
+  fetch(TRACK_FALLBACK).then(function(r){
+    if(!r.ok)throw new Error('fallback fetch failed');
+    return r.blob();
+  }).then(function(b){
+    if(!trackEl||trackState==='missing')return;
+    trackEmbUrl=URL.createObjectURL(b);
+    useTrackSource(trackEmbUrl);
+  }).catch(function(){trackState='missing';usingTrack=false;});
+}
 function trackSource(){
   var s=MUSIC_FILE;
   if(s.indexOf('data:')===0&&s.indexOf('data:audio')!==0){
@@ -812,9 +845,12 @@ function tryLoadTrack(){
     trackEl.src=trackSource();
     trackEl.addEventListener('canplay',function(){trackState='ready';applyMode();});
     trackEl.addEventListener('error',function(){
-      if(!trackRetried){trackRetried=true;var bu=trackBlobUrl();if(bu){trackState='loading';trackEl.src=bu;try{trackEl.load();}catch(e){}applyMode();return;}}
-      trackState='missing';usingTrack=false;
+      if(trackRetried){trackState='missing';usingTrack=false;return;}
+      trackFallback();
     });
+    setTimeout(function(){
+      if(trackEl&&trackState==='loading'&&trackEl.readyState<2)trackFallback();
+    },9000);
   }catch(e){trackState='missing';trackEl=null;}
 }
 /* The track NEVER kicks in at full volume: applyMode only sets a
@@ -980,30 +1016,44 @@ function buildCoinTexture(){
   /* beaded gold rim */
   g.fillStyle='rgba(120,76,8,.55)';
   for(var bi=0;bi<28;bi++){var ba=bi/28*Math.PI*2;g.beginPath();g.arc(128+Math.cos(ba)*106,128+Math.sin(ba)*106,3.4,0,7);g.fill();}
-  /* shiny gold face: plain polished gold with a fine inner ring, no logo
-     baked into the gold. The Optimum logo rides on its own camera-facing
-     badge (see coinMesh), so the gold ring can spin and shine while the
-     logo itself never turns away from the camera. */
+  /* the Optimum logo is STAMPED INTO the gold face itself, drawn right
+     here into the coin texture, well inside the inner ring. It is part
+     of the coin, never a separate plane, sprite or sticker, so it can
+     not float off the face, stay wide while the coin turns edge-on, or
+     wrap around the rim like a belt. Edge-on it narrows with the gold
+     and disappears into the thickness of the coin. A soft shadow pass
+     first, then the silver mark on top, like a real minted stamp. */
   g.strokeStyle='rgba(146,98,18,.65)';g.lineWidth=3;g.beginPath();g.arc(128,128,94,0,7);g.stroke();
   g.strokeStyle='rgba(255,233,168,.5)';g.lineWidth=2;g.beginPath();g.arc(128,128,88,0,7);g.stroke();
+  /* the cylinder cap shows this texture turned a quarter turn, so the
+     stamp is drawn pre-rotated and lands upright on the coin face.
+     The logo image is only stamped when the canvas can read it back:
+     a page opened as a bare local file can draw a cross-origin image
+     but never upload it to WebGL, which would black out the whole
+     face, so in that case the drawn infinity mark is stamped instead. */
+  var logoOk=false;
+  if(logoImg&&logoImg.width){
+    try{var tcv=document.createElement('canvas');tcv.width=tcv.height=2;var tcg=tcv.getContext('2d');tcg.drawImage(logoImg,0,0,2,2);tcg.getImageData(0,0,1,1);logoOk=true;}catch(e){}
+  }
+  g.save();g.translate(128,128);g.rotate(-Math.PI/2);g.translate(-128,-128);
+  if(logoOk){
+    var lw=148,lh=lw*logoImg.height/logoImg.width;
+    if(lh>104){lw=lw*104/lh;lh=104;}
+    g.save();g.globalAlpha=.3;g.drawImage(logoImg,128-lw/2,128-lh/2+3,lw,lh);g.restore();
+    g.drawImage(logoImg,128-lw/2,128-lh/2,lw,lh);
+  }else{
+    var silver2=g.createLinearGradient(70,96,186,160);
+    silver2.addColorStop(0,'#fbfdff');silver2.addColorStop(.3,'#c7ced8');silver2.addColorStop(.55,'#828c9a');silver2.addColorStop(.78,'#e9edf2');silver2.addColorStop(1,'#9aa4b2');
+    g.lineCap='round';g.lineJoin='round';
+    g.strokeStyle='rgba(96,62,6,.5)';g.lineWidth=21;g.save();g.translate(0,2.5);drawInfinityPath(g,128,128,1.9);g.stroke();g.restore();
+    g.strokeStyle=silver2;g.lineWidth=21;drawInfinityPath(g,128,128,1.9);g.stroke();
+  }
+  g.restore();
   /* top sheen */
   var sheen=g.createLinearGradient(0,10,0,120);
   sheen.addColorStop(0,'rgba(255,255,255,.34)');sheen.addColorStop(1,'rgba(255,255,255,0)');
   g.fillStyle=sheen;g.beginPath();g.arc(128,128,124,0,7);g.fill();
   coinTex=srgb(new THREE.CanvasTexture(c));
-  /* the upright badge texture: the REAL Optimum logo on transparency,
-     drawn once for the camera-facing badge sprite at the coin centre */
-  var lc=document.createElement('canvas');lc.width=256;lc.height=160;var lg=lc.getContext('2d');
-  if(logoImg&&logoImg.width){
-    var lw=244,lh=lw*logoImg.height/logoImg.width;
-    lg.save();lg.shadowColor='rgba(0,0,0,.45)';lg.shadowBlur=5;lg.shadowOffsetY=2;
-    lg.drawImage(logoImg,128-lw/2,80-lh/2,lw,lh);lg.restore();
-  }else{
-    var silver=g.createLinearGradient(60,50,196,110);
-    silver.addColorStop(0,'#fbfdff');silver.addColorStop(.3,'#c7ced8');silver.addColorStop(.55,'#828c9a');silver.addColorStop(.78,'#e9edf2');silver.addColorStop(1,'#9aa4b2');
-    lg.lineCap='round';lg.lineJoin='round';lg.strokeStyle=silver;lg.lineWidth=17;drawInfinityPath(lg,128,80,1.5);lg.stroke();
-  }
-  coinLogoTex=srgb(new THREE.CanvasTexture(lc));
 }
 function buildFlagTexture(){
   var c=document.createElement('canvas');c.width=256;c.height=160;var g=c.getContext('2d');
@@ -1636,27 +1686,30 @@ function buildWorld(w){
   }
   function coinMesh(){
     /* thick minted coin: depth ~28% of diameter, reeded rim ring, gold PBR
-       faces with a faint emissive lift so it never reads black */
+       faces with a faint emissive lift so it never reads black. The whole
+       coin (body, rim AND logo) sits in one flip group whose width follows
+       the spin (see the coin loop): the logo is stamped on the gold and
+       narrows together with it, staying centred and upright at every
+       angle, and the width never drops below ~34%, so mid-turn the coin
+       reads as a chunky gold edge, never a bare dark sliver with a loose
+       logo sticker floating wider than the coin itself. */
     var faceMat=new THREE.MeshStandardMaterial({map:coinTex,roughness:.3,metalness:.5,emissive:0x555555,emissiveMap:coinTex,emissiveIntensity:.5});
+    var edgeMat=new THREE.MeshStandardMaterial({color:0xe6b84c,roughness:.34,metalness:.65,emissive:0x6b4a0d,emissiveIntensity:.5});
     var grp=new THREE.Group();
-    var spinG=new THREE.Group();grp.add(spinG);
-    var mats=[std(0xd9a441,.28,1),faceMat,faceMat];
+    var flipG=new THREE.Group();grp.add(flipG);
+    var mats=[edgeMat,faceMat,faceMat];
     var body=new THREE.Mesh(new THREE.CylinderGeometry(.5,.5,.28,36),mats);
-    body.rotation.x=Math.PI/2;body.castShadow=true;spinG.add(body);
-    var rim=new THREE.Mesh(new THREE.TorusGeometry(.5,.05,10,40),std(0xe8bc54,.25,1));
-    spinG.add(rim);
-    /* shiny gold ring coin: the thick gold body and rim spin on their
-       vertical axis for depth and shine, while the Optimum logo rides on
-       a camera-facing sprite badge at the centre of the ring. A sprite
-       always faces the camera and stays upright, so the logo never turns
-       edge-on, never thins out like a glass plate and never spins away;
-       depthTest is off for the badge so the spinning rim can never hide
-       it, the logo is readable in every single frame. */
-    var badge=new THREE.Sprite(new THREE.SpriteMaterial({map:coinLogoTex,transparent:true,depthWrite:false,depthTest:false}));
-    badge.scale.set(.88,.55,1);badge.renderOrder=6;grp.add(badge);
+    body.rotation.x=Math.PI/2;body.castShadow=true;flipG.add(body);
+    var rim=new THREE.Mesh(new THREE.TorusGeometry(.5,.055,10,40),std(0xe8bc54,.25,1));
+    flipG.add(rim);
+    /* no separate logo mesh at all: the Optimum mark is stamped into
+       the gold face texture itself (see buildCoinTexture), so both
+       faces carry it as part of the coin and there is nothing that
+       could float off the face, lag behind the spin or wrap around
+       the coin like a belt when it turns edge-on. */
     var glow=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:0xffd968,transparent:true,opacity:.22,depthWrite:false,blending:THREE.AdditiveBlending}));
     glow.scale.set(1.5,1.5,1);grp.add(glow);
-    grp.userData.spin=spinG;grp.userData.glow=glow;
+    grp.userData.spin=flipG;grp.userData.glow=glow;
     return grp;
   }
   function addCoin(x,y,hidden){
@@ -2005,72 +2058,167 @@ function buildWorld(w){
     }
   })();
   /* a BIG boss guards the flag in EVERY world, built from BOSS_CFG at
-     1.55x-2.05x scale, each with its own silhouette variant so no two
-     bosses look alike. Lag Monster and Bandwidth Hog keep their classic
-     builds (spike crest / horns) and the two largest scales. */
+     1.55x-2.05x scale. Each boss is its OWN build, not one shared model
+     with a different hat: a thorn-cluster beast, a wheeled war rig, a
+     floating data core, an ice golem, the glitch Lag Monster, a harbor
+     serpent, a humanoid titan, a drill machine, a crystal warden and
+     the giant horned Hog. Body shape, eyes, limbs and silhouette all
+     differ per stage; only the ground anchor and the fight code are
+     shared. Worlds 5 (Lag Monster) and 10 (Bandwidth Hog) keep their
+     classic menace and stay the two biggest. */
   if(th.boss){
     var cfg=BOSS_CFG[w];
     var bGrp=new THREE.Group();
     var bMat=std(cfg.body,.3,.55);bMat.envMapIntensity=.9;
-    var bBody=new THREE.Mesh(new THREE.SphereGeometry(1.18,26,20),bMat);bBody.scale.set(1,.92,1);bBody.position.y=1.05;bBody.castShadow=true;
-    bGrp.add(bBody);
-    var be1=new THREE.Mesh(new THREE.SphereGeometry(.13,10,8),new THREE.MeshBasicMaterial({color:cfg.eye}));be1.position.set(-.38,1.25,.98);
-    var be2=be1.clone();be2.position.x=.38;bGrp.add(be1,be2);
-    var bring=new THREE.Mesh(new THREE.TorusGeometry(1.24,.06,10,36),chromeMat);bring.rotation.x=Math.PI/2;bring.position.y=.55;bGrp.add(bring);
-    /* star presence: a glowing weak-point core, an aura halo, and two
-       heavy clawed arms, every boss reads as the star of its stage.
-       (The Hog grows its own fight core later, so it skips this one.) */
-    if(cfg.variant!=='hog'){
-      var bCore=new THREE.Mesh(new THREE.CircleGeometry(.34,20),new THREE.MeshStandardMaterial({color:cfg.eye,roughness:.3,metalness:.2,emissive:cfg.eye,emissiveIntensity:.85}));
-      bCore.position.set(0,.95,1.13);bGrp.add(bCore);
-    }
-    var aura=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:cfg.eye,transparent:true,opacity:.3,depthWrite:false,blending:THREE.AdditiveBlending}));
-    aura.scale.set(6.4,6.4,1);aura.position.y=1.1;bGrp.add(aura);
-    [-1,1].forEach(function(sd){
-      var arm=new THREE.Mesh(new THREE.SphereGeometry(.42,14,10),bMat);arm.scale.set(1,1.35,.8);arm.position.set(sd*1.35,.75,0);arm.castShadow=true;bGrp.add(arm);
-      var claw=new THREE.Mesh(new THREE.ConeGeometry(.16,.55,6),chromeMat);claw.position.set(sd*1.42,.05,0);claw.rotation.z=Math.PI;bGrp.add(claw);
-    });
-    if(cfg.variant==='lag'){
+    var eyeM=new THREE.MeshBasicMaterial({color:cfg.eye});
+    var darkM=std(0x22262e,.4,.7);
+    var bBody=null;
+    function bEye(x,y,z,s){var e=new THREE.Mesh(new THREE.SphereGeometry(s||.13,10,8),eyeM);e.position.set(x,y,z);bGrp.add(e);return e;}
+    function bAura(y,sc){var a=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:cfg.eye,transparent:true,opacity:.3,depthWrite:false,blending:THREE.AdditiveBlending}));a.scale.set(sc||6.4,sc||6.4,1);a.position.y=y;bGrp.add(a);return a;}
+    function bPart(geo,mat,x,y,z){var m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=true;bGrp.add(m);return m;}
+    if(cfg.variant==='bramble'){
+      /* Static Bramble: a lumpy thorn-bush beast with vine arms */
+      bBody=bPart(new THREE.SphereGeometry(1.05,24,18),bMat,0,1.0,0);bBody.scale.set(1,.95,1);
+      bPart(new THREE.SphereGeometry(.68,18,14),bMat,-.78,.72,.1);
+      bPart(new THREE.SphereGeometry(.62,18,14),bMat,.8,.78,-.05);
+      bPart(new THREE.SphereGeometry(.55,16,12),bMat,.05,1.72,-.1);
+      var thornM=std(0x7a5a30,.5,.3),leafM=std(0x59b84a,.55,.15);
+      for(var ti=-2;ti<=2;ti++){var th1=new THREE.Mesh(new THREE.ConeGeometry(.15,.6,6),thornM);th1.position.set(ti*.42,2.18-Math.abs(ti)*.13,-.15);th1.rotation.z=-ti*.26;bGrp.add(th1);}
+      var thL=new THREE.Mesh(new THREE.ConeGeometry(.14,.55,6),thornM);thL.position.set(-1.32,1.0,.05);thL.rotation.z=1.35;bGrp.add(thL);
+      var thR=thL.clone();thR.position.x=1.34;thR.rotation.z=-1.35;bGrp.add(thR);
+      for(var lf=0;lf<4;lf++){var lc2=new THREE.Mesh(new THREE.ConeGeometry(.2,.8,6),leafM);lc2.position.set(-.6+lf*.4,2.32,.18);lc2.rotation.z=(lf-1.5)*.35;bGrp.add(lc2);}
+      [-1,1].forEach(function(sd){
+        var vine=new THREE.Mesh(new THREE.CylinderGeometry(.09,.11,1.15,8),thornM);vine.position.set(sd*1.28,.5,.1);vine.rotation.z=sd*.5;bGrp.add(vine);
+        var vtip=new THREE.Mesh(new THREE.ConeGeometry(.16,.45,6),leafM);vtip.position.set(sd*1.55,.06,.1);vtip.rotation.z=Math.PI;bGrp.add(vtip);
+      });
+      bEye(-.36,1.22,.95);bEye(.36,1.22,.95);
+      bAura(1.05);
+    }else if(cfg.variant==='rig'){
+      /* Overdrive Rig: a wheeled war machine with a headlight visor */
+      bBody=bPart(new THREE.BoxGeometry(2.0,1.15,1.15),bMat,0,1.02,0);
+      bPart(new THREE.BoxGeometry(1.7,.35,1.0),darkM,0,.38,0);
+      [-1.02,1.02].forEach(function(wx){
+        var wheel=new THREE.Mesh(new THREE.CylinderGeometry(.52,.52,.3,18),darkM);wheel.rotation.x=Math.PI/2;wheel.position.set(wx,.52,0);wheel.castShadow=true;bGrp.add(wheel);
+        var hub=new THREE.Mesh(new THREE.SphereGeometry(.17,10,8),chromeMat);hub.position.set(wx,.52,.17);bGrp.add(hub);
+      });
+      bPart(new THREE.BoxGeometry(.95,.55,.9),darkM,0,1.87,0);
+      var visor=new THREE.Mesh(new THREE.BoxGeometry(1.45,.2,.07),eyeM);visor.position.set(0,1.12,.6);bGrp.add(visor);
+      [-.58,.58].forEach(function(ex){
+        var pipe=new THREE.Mesh(new THREE.CylinderGeometry(.13,.16,1.1,10),darkM);pipe.position.set(ex,2.42,-.28);bGrp.add(pipe);
+        var ptip=new THREE.Mesh(new THREE.ConeGeometry(.17,.3,8),chromeMat);ptip.position.set(ex,3.05,-.28);bGrp.add(ptip);
+      });
+      var plow=new THREE.Mesh(new THREE.BoxGeometry(1.8,.65,.16),darkM);plow.position.set(0,.48,.95);plow.rotation.x=-.25;bGrp.add(plow);
+      var antR=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,.8,8),chromeMat);antR.position.set(.85,2.4,-.2);bGrp.add(antR);
+      bEye(.85,2.86,-.2,.1);
+      bAura(1.1);
+    }else if(cfg.variant==='core'){
+      /* Corrupt Core: a floating data core with an orbiting ring */
+      bBody=bPart(new THREE.OctahedronGeometry(1.02),bMat,0,1.6,0);bBody.scale.set(1,1.15,1);
+      bEye(0,1.6,.82,.27);
+      var oRing=new THREE.Mesh(new THREE.TorusGeometry(1.5,.05,8,40),chromeMat);oRing.rotation.x=1.1;oRing.position.y=1.6;bGrp.add(oRing);
+      decorAnim.push({o:oRing,kind:'ring',ph:1.5,baseY:1.6,amp:.07,spin:.7});
+      [[-1.35,1.95,.3],[1.35,1.3,-.3],[-1.3,1.25,-.35],[1.3,1.95,.35]].forEach(function(cp,ci2){
+        var cube=new THREE.Mesh(new THREE.BoxGeometry(.22,.22,.22),chromeMat);cube.position.set(cp[0],cp[1],cp[2]);bGrp.add(cube);
+        decorAnim.push({o:cube,kind:'bob',ph:ci2*1.7+1,baseY:cp[1],amp:.12});
+      });
+      bPart(new THREE.SphereGeometry(.3,14,10),bMat,-1.25,1.6,0);
+      bPart(new THREE.SphereGeometry(.3,14,10),bMat,1.25,1.6,0);
+      var antC=new THREE.Mesh(new THREE.CylinderGeometry(.045,.045,.65,8),chromeMat);antC.position.y=3.05;bGrp.add(antC);
+      bEye(0,3.45,0,.14);
+      bAura(1.6,6.8);bAura(.5,4.2);
+    }else if(cfg.variant==='frost'){
+      /* Frost Sentinel: a tall translucent ice golem */
+      bMat.roughness=.18;
+      bBody=bPart(new THREE.CylinderGeometry(.52,.98,1.9,8),bMat,0,1.12,0);
+      bPart(new THREE.SphereGeometry(.46,18,14),bMat,0,2.32,0);
+      var iceM=std(0xcfeaff,.2,.1);iceM.transparent=true;iceM.opacity=.92;
+      for(var ic=0;ic<4;ic++){var icc=new THREE.Mesh(new THREE.ConeGeometry(.2,.95,5),iceM);icc.position.set(-.72+ic*.48,2.78,-.15);icc.rotation.z=(ic-1.5)*.3;bGrp.add(icc);}
+      var icS=new THREE.Mesh(new THREE.ConeGeometry(.3,1.25,5),iceM);icS.position.set(0,3.0,.12);bGrp.add(icS);
+      [-1,1].forEach(function(sd){
+        var iarm=new THREE.Mesh(new THREE.BoxGeometry(.3,1.35,.3),iceM);iarm.position.set(sd*1.02,1.05,0);iarm.rotation.z=-sd*.12;bGrp.add(iarm);
+        var iclaw=new THREE.Mesh(new THREE.ConeGeometry(.16,.5,5),iceM);iclaw.position.set(sd*1.1,.22,0);iclaw.rotation.z=Math.PI;bGrp.add(iclaw);
+        var ishard=new THREE.Mesh(new THREE.ConeGeometry(.18,.7,5),iceM);ishard.position.set(sd*.55,.32,.28);ishard.rotation.z=Math.PI;bGrp.add(ishard);
+      });
+      bEye(-.18,2.38,.4);bEye(.18,2.38,.4);
+      bAura(1.4);
+    }else if(cfg.variant==='lag'){
+      /* Lag Monster: the classic spiked glitch beast, echo ghosts and all */
+      bBody=bPart(new THREE.SphereGeometry(1.15,26,20),bMat,0,1.05,0);bBody.scale.set(1,.95,1);
+      var echoM=new THREE.MeshBasicMaterial({color:cfg.eye,transparent:true,opacity:.16,depthWrite:false});
+      var ec1=new THREE.Mesh(new THREE.SphereGeometry(1.02,20,16),echoM);ec1.position.set(-.3,1.12,-.18);bGrp.add(ec1);
+      var ec2=ec1.clone();ec2.position.x=.3;bGrp.add(ec2);
       for(var bs=-2;bs<=2;bs++){var bsp=new THREE.Mesh(new THREE.ConeGeometry(.16,.55,6),chromeMat);bsp.position.set(bs*.42,2.18-Math.abs(bs)*.12,0);bGrp.add(bsp);}
-    }else if(cfg.variant==='hog'){
+      [-1,1].forEach(function(sd){
+        var cheek=new THREE.Mesh(new THREE.ConeGeometry(.15,.6,6),chromeMat);cheek.position.set(sd*1.22,1.15,0);cheek.rotation.z=-sd*1.5;bGrp.add(cheek);
+        var larm=new THREE.Mesh(new THREE.ConeGeometry(.2,.95,6),chromeMat);larm.position.set(sd*1.34,.72,0);larm.rotation.z=Math.PI;bGrp.add(larm);
+      });
+      [[-1.5,2.25,.3],[1.45,1.95,-.4],[.9,2.65,.2]].forEach(function(gp,gi){
+        var gc=new THREE.Mesh(new THREE.BoxGeometry(.22,.22,.22),darkM);gc.position.set(gp[0],gp[1],gp[2]);bGrp.add(gc);
+        decorAnim.push({o:gc,kind:'bob',ph:gi*2.1,baseY:gp[1],amp:.14});
+      });
+      bEye(-.38,1.26,1.02);bEye(.38,1.26,1.02);
+      bAura(1.1,7);
+    }else if(cfg.variant==='kraken'){
+      /* Harbor Leviathan: a wide serpent head with tentacles */
+      bBody=bPart(new THREE.SphereGeometry(1.05,26,20),bMat,0,.98,0);bBody.scale.set(1.5,.82,.88);
+      var snout=new THREE.Mesh(new THREE.ConeGeometry(.38,1.05,10),bMat);snout.rotation.x=Math.PI/2;snout.position.set(0,.82,1.25);bGrp.add(snout);
+      var fin=new THREE.Mesh(new THREE.ConeGeometry(.3,1.05,4),chromeMat);fin.position.set(0,2.0,-.25);fin.rotation.x=-.35;bGrp.add(fin);
+      for(var tk=0;tk<6;tk++){var ta2=tk/6*Math.PI*2;var tent=new THREE.Mesh(new THREE.ConeGeometry(.17,.95,6),bMat);tent.position.set(Math.cos(ta2)*1.12,.3,Math.sin(ta2)*.72);tent.rotation.z=Math.cos(ta2)*.8;tent.rotation.x=-Math.sin(ta2)*.8;bGrp.add(tent);}
+      [-0.72,0.72].forEach(function(tx){var ft=new THREE.Mesh(new THREE.ConeGeometry(.15,.8,6),bMat);ft.position.set(tx,.3,.85);ft.rotation.x=.9;bGrp.add(ft);});
+      bEye(-.48,1.52,.66);bEye(.48,1.52,.66);
+      bAura(1.0,7);
+    }else if(cfg.variant==='titan'){
+      /* Neon Titan: a humanoid city robot with a visor eye */
+      bBody=bPart(new THREE.BoxGeometry(1.7,1.25,.95),bMat,0,1.5,0);
+      bPart(new THREE.BoxGeometry(.8,.64,.72),bMat,0,2.48,0);
+      var visor2=new THREE.Mesh(new THREE.BoxGeometry(.64,.14,.06),eyeM);visor2.position.set(0,2.56,.38);bGrp.add(visor2);
+      var coreM2=new THREE.MeshStandardMaterial({color:cfg.eye,roughness:.3,metalness:.2,emissive:cfg.eye,emissiveIntensity:.7});
+      var chest=new THREE.Mesh(new THREE.BoxGeometry(.42,.42,.07),coreM2);chest.position.set(0,1.55,.51);bGrp.add(chest);
+      [-1,1].forEach(function(sd){
+        var sh=new THREE.Mesh(new THREE.SphereGeometry(.44,16,12),chromeMat);sh.position.set(sd*1.08,2.0,0);sh.castShadow=true;bGrp.add(sh);
+        bPart(new THREE.BoxGeometry(.36,1.2,.36),bMat,sd*1.1,1.2,0);
+        var fist=new THREE.Mesh(new THREE.SphereGeometry(.25,12,10),chromeMat);fist.position.set(sd*1.1,.5,0);bGrp.add(fist);
+        bPart(new THREE.BoxGeometry(.48,.62,.52),darkM,sd*.52,.31,0);
+      });
+      var antT=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,.7,8),chromeMat);antT.position.set(.85,2.98,-.15);bGrp.add(antT);
+      bEye(.85,3.4,-.15,.11);
+      bAura(1.6,7);
+    }else if(cfg.variant==='digger'){
+      /* Dust Digger: a low drill machine on treads */
+      bBody=bPart(new THREE.BoxGeometry(1.9,.95,1.2),bMat,0,.88,0);
+      var drill=new THREE.Mesh(new THREE.ConeGeometry(.46,1.45,12),chromeMat);drill.rotation.x=Math.PI/2;drill.position.set(0,.82,1.6);drill.castShadow=true;bGrp.add(drill);
+      var dring=new THREE.Mesh(new THREE.TorusGeometry(.5,.09,10,24),chromeMat);dring.position.set(0,.82,.95);bGrp.add(dring);
+      bPart(new THREE.BoxGeometry(.48,.62,1.95),darkM,-1.18,.36,0);
+      bPart(new THREE.BoxGeometry(.48,.62,1.95),darkM,1.18,.36,0);
+      bPart(new THREE.BoxGeometry(.85,.62,.85),darkGlassMat,-.42,1.68,-.05);
+      bEye(-.6,1.72,.42,.09);bEye(-.24,1.72,.42,.09);
+      var exp=new THREE.Mesh(new THREE.CylinderGeometry(.09,.09,.8,8),darkM);exp.position.set(.72,1.78,-.3);bGrp.add(exp);
+      var scoop=new THREE.Mesh(new THREE.BoxGeometry(1.5,.3,.5),darkM);scoop.position.set(0,.18,.9);scoop.rotation.x=.3;bGrp.add(scoop);
+      bAura(.9);
+    }else if(cfg.variant==='warden'){
+      /* Crystal Warden: a tall floating crystal with orbiting shards */
+      var cryM=std(cfg.eye,.25,.3);cryM.emissive=new THREE.Color(cfg.eye);cryM.emissiveIntensity=.35;
+      bBody=bPart(new THREE.OctahedronGeometry(1.0),bMat,0,1.62,0);bBody.scale.set(1,1.5,1);
+      var shard=new THREE.Mesh(new THREE.ConeGeometry(.22,1.0,4),cryM);shard.position.set(0,3.35,0);bGrp.add(shard);
+      [[-1.55,2.1,0],[1.55,2.4,.2],[0,2.95,-.5]].forEach(function(cp,ci3){
+        var cry=new THREE.Mesh(new THREE.OctahedronGeometry(.3),cryM);cry.position.set(cp[0],cp[1],cp[2]);bGrp.add(cry);
+        decorAnim.push({o:cry,kind:'blob',ph:cp[0]*2+3,baseY:cp[1],amp:.16});
+      });
+      [-0.6,0.6].forEach(function(sx){var bs2=new THREE.Mesh(new THREE.ConeGeometry(.16,.6,4),cryM);bs2.position.set(sx,.5,0);bs2.rotation.z=Math.PI;bGrp.add(bs2);});
+      bEye(-.3,1.8,.78);bEye(.3,1.8,.78);
+      bAura(1.6,7.2);
+    }else{
+      /* Bandwidth Hog: the classic giant, horns, crest and claw arms */
+      bBody=bPart(new THREE.SphereGeometry(1.18,26,20),bMat,0,1.05,0);bBody.scale.set(1,.92,1);
       var h1=new THREE.Mesh(new THREE.ConeGeometry(.17,.85,6),chromeMat);h1.position.set(-.95,1.95,0);h1.rotation.z=.65;bGrp.add(h1);
       var h2=h1.clone();h2.position.x=.95;h2.rotation.z=-.65;bGrp.add(h2);
-      for(var bs2=-2;bs2<=2;bs2++){var bsp2=new THREE.Mesh(new THREE.ConeGeometry(.14,.5,6),chromeMat);bsp2.position.set(bs2*.42,2.18-Math.abs(bs2)*.12,0);bGrp.add(bsp2);}
-    }else if(cfg.variant==='bramble'){
-      var leafM=std(0x59b84a,.55,.15);
-      for(var lf=0;lf<4;lf++){var lc=new THREE.Mesh(new THREE.ConeGeometry(.2,.8,6),leafM);lc.position.set(-.6+lf*.4,2.2,0);lc.rotation.z=(lf-1.5)*.35;bGrp.add(lc);}
-      for(var thn=0;thn<6;thn++){var ta=thn/6*Math.PI*2;var tc=new THREE.Mesh(new THREE.ConeGeometry(.11,.5,5),chromeMat);tc.position.set(Math.cos(ta)*1.05,.45,Math.sin(ta)*1.05);tc.rotation.z=Math.cos(ta)*1.1;tc.rotation.x=-Math.sin(ta)*1.1;bGrp.add(tc);}
-    }else if(cfg.variant==='rig'){
-      var exM=std(0x22262e,.4,.7);
-      [-.55,.55].forEach(function(ex){var pipe=new THREE.Mesh(new THREE.CylinderGeometry(.13,.16,1.1,10),exM);pipe.position.set(ex,2.35,-.3);bGrp.add(pipe);});
-      var plow=new THREE.Mesh(new THREE.BoxGeometry(1.7,.7,.18),exM);plow.position.set(0,.45,1.05);plow.rotation.x=-.25;bGrp.add(plow);
-      var wlft=new THREE.Mesh(new THREE.TorusGeometry(.5,.14,10,22),exM);wlft.position.set(-1.15,.5,0);bGrp.add(wlft);
-      var wrgt=wlft.clone();wrgt.position.x=1.15;bGrp.add(wrgt);
-    }else if(cfg.variant==='core'){
-      var ant=new THREE.Mesh(new THREE.CylinderGeometry(.05,.05,1.2,8),chromeMat);ant.position.y=2.6;bGrp.add(ant);
-      var antTip=new THREE.Mesh(new THREE.SphereGeometry(.14,10,8),new THREE.MeshBasicMaterial({color:cfg.eye}));antTip.position.y=3.25;bGrp.add(antTip);
-      var orbRing=new THREE.Mesh(new THREE.TorusGeometry(1.5,.05,8,40),chromeMat);orbRing.rotation.x=1.1;orbRing.position.y=1.05;bGrp.add(orbRing);
-      var coreC=new THREE.Mesh(new THREE.CircleGeometry(.4,20),new THREE.MeshStandardMaterial({color:cfg.eye,roughness:.3,metalness:.2,emissive:cfg.eye,emissiveIntensity:.5}));coreC.position.set(0,1.0,1.1);bGrp.add(coreC);
-    }else if(cfg.variant==='frost'){
-      var iceM=std(0xcfeaff,.2,.1);iceM.transparent=true;iceM.opacity=.92;
-      for(var ic=0;ic<4;ic++){var icc=new THREE.Mesh(new THREE.ConeGeometry(.22,1.0,5),iceM);icc.position.set(-.75+ic*.5,2.25,-.2);icc.rotation.z=(ic-1.5)*.3;bGrp.add(icc);}
-      var icS=new THREE.Mesh(new THREE.ConeGeometry(.3,1.2,5),iceM);icS.position.set(0,2.5,.3);bGrp.add(icS);
-    }else if(cfg.variant==='kraken'){
-      for(var tk=0;tk<6;tk++){var ta2=tk/6*Math.PI*2;var tent=new THREE.Mesh(new THREE.ConeGeometry(.17,.95,6),bMat);tent.position.set(Math.cos(ta2)*.95,.3,Math.sin(ta2)*.95);tent.rotation.z=Math.cos(ta2)*.8;tent.rotation.x=-Math.sin(ta2)*.8;bGrp.add(tent);}
-      var fin=new THREE.Mesh(new THREE.ConeGeometry(.3,1.0,4),chromeMat);fin.position.set(0,2.35,-.2);fin.rotation.x=-.3;bGrp.add(fin);
-    }else if(cfg.variant==='titan'){
-      for(var cr=0;cr<5;cr++){var crc=new THREE.Mesh(new THREE.ConeGeometry(.13,.62,5),chromeMat);crc.position.set(-.7+cr*.35,2.3-Math.abs(cr-2)*.08,0);bGrp.add(crc);}
-      var ant2=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,.9,8),chromeMat);ant2.position.set(.85,2.5,-.2);bGrp.add(ant2);
-      var antTip2=new THREE.Mesh(new THREE.SphereGeometry(.11,10,8),new THREE.MeshBasicMaterial({color:cfg.eye}));antTip2.position.set(.85,2.98,-.2);bGrp.add(antTip2);
-    }else if(cfg.variant==='digger'){
-      var drill=new THREE.Mesh(new THREE.ConeGeometry(.42,1.3,10),chromeMat);drill.position.set(0,.55,1.5);drill.rotation.x=Math.PI/2;bGrp.add(drill);
-      var trM=std(0x1c1a16,.6,.4);
-      var tr1=new THREE.Mesh(new THREE.BoxGeometry(.4,.55,1.7),trM);tr1.position.set(-1.2,.3,0);bGrp.add(tr1);
-      var tr2=tr1.clone();tr2.position.x=1.2;bGrp.add(tr2);
-    }else if(cfg.variant==='warden'){
-      var cryM=std(cfg.eye,.25,.3);cryM.emissive=new THREE.Color(cfg.eye);cryM.emissiveIntensity=.35;
-      [[-1.5,2.2,0],[1.5,2.5,.2],[0,3.0,-.3]].forEach(function(cp){var cry=new THREE.Mesh(new THREE.OctahedronGeometry(.3),cryM);cry.position.set(cp[0],cp[1],cp[2]);bGrp.add(cry);decorAnim.push({o:cry,kind:'bob',ph:cp[0]*2+3,baseY:cp[1],amp:.18});});
-      var shard=new THREE.Mesh(new THREE.ConeGeometry(.2,.9,4),cryM);shard.position.set(0,2.4,0);bGrp.add(shard);
+      for(var bs3=-2;bs3<=2;bs3++){var bsp3=new THREE.Mesh(new THREE.ConeGeometry(.14,.5,6),chromeMat);bsp3.position.set(bs3*.42,2.18-Math.abs(bs3)*.12,0);bGrp.add(bsp3);}
+      [-1,1].forEach(function(sd){
+        var arm=new THREE.Mesh(new THREE.SphereGeometry(.42,14,10),bMat);arm.scale.set(1,1.35,.8);arm.position.set(sd*1.35,.75,0);arm.castShadow=true;bGrp.add(arm);
+        var claw=new THREE.Mesh(new THREE.ConeGeometry(.16,.55,6),chromeMat);claw.position.set(sd*1.42,.05,0);claw.rotation.z=Math.PI;bGrp.add(claw);
+      });
+      bEye(-.38,1.25,.98);bEye(.38,1.25,.98);
+      bAura(1.1,7.2);
     }
     bGrp.scale.setScalar(cfg.scale);
     bGrp.position.set(flagPos.x-6,gy,0);worldGroup.add(bGrp);
@@ -3054,7 +3202,7 @@ function step(dt){
     else if(d.kind==='gull'){d.o.position.x+=d.speed*dt;d.o.position.y+=Math.sin(elapsed*7+d.ph)*dt*1.6;d.o.children[0].rotation.z=.5+Math.sin(elapsed*9+d.ph)*.45;d.o.children[1].rotation.z=-.5-Math.sin(elapsed*9+d.ph)*.45;if(d.o.position.x>levelLen+30)d.o.position.x=-20;}
     else if(d.kind==='beacon'){d.o.material.opacity=.35+.55*Math.abs(Math.sin(elapsed*2.2+d.ph));}
   }
-  for(var ci=0;ci<coins.length;ci++){var cn=coins[ci];if(!cn.taken){ /* the gold ring spins on its vertical axis for depth and shine; the logo badge is a camera-facing sprite, so it stays upright, facing the camera and readable in every frame while the coin bobs and glows */ if(cn.spin)cn.spin.rotation.y=elapsed*2.6+cn.ph; if(cn.glow)cn.glow.material.opacity=.16+.10*(.5+.5*Math.sin(elapsed*2.4+cn.ph));
+  for(var ci=0;ci<coins.length;ci++){var cn=coins[ci];if(!cn.taken){ /* coin flip: the whole coin (gold + rim + stamped logo) narrows and widens together as it turns, width floored at 34% so it always reads as a thick solid coin and the logo never floats loose over a sliver */ if(cn.spin){var csx=Math.cos(elapsed*2.6+cn.ph);cn.spin.scale.x=(csx<0?-1:1)*Math.max(.34,Math.abs(csx));} if(cn.glow)cn.glow.material.opacity=.16+.10*(.5+.5*Math.sin(elapsed*2.4+cn.ph));
     /* coin magnet: a coin passing close gets drawn into the hero, so
        near misses on jumps still collect */
     if(state==='playing'&&(!cn.hidden||player.signal>0)){
